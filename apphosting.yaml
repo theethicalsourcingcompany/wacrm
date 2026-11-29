@@ -3,12 +3,12 @@ runConfig:
 
 env:
   - variable: NEXT_PUBLIC_SUPABASE_URL
-    value: https://qoskiaovsnkhevbinroo.supabase.co
+    value: https://tbbjypqmcgtlhbbsfbnb.supabase.co
     availability:
       - BUILD
       - RUNTIME
   - variable: NEXT_PUBLIC_SUPABASE_ANON_KEY
-    value: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFvc2tpYW92c25raGV2Ymlucm9vIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU1Mjc0OTQsImV4cCI6MjExMTEwMzQ5NH0.3wDZBNCYu-r2f9JNalo7vVw-h6EtV01AskZ_ucWYTqc
+    value: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRiYmp5cHFtY2d0bGhiYnNmYm5iIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU5NDY3MzEsImV4cCI6MjExMTUyMjczMX0.i_t0pIdmZjlxptLeQQxV_oB1uq9a_26G43ozT-8r1ZE
     availability:
       - BUILD
       - RUNTIME
