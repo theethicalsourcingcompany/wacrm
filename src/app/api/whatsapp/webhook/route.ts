@@ -32,6 +32,7 @@ import {
   isTemplateWebhookField,
 } from '@/lib/whatsapp/template-webhook'
 import { applyMessageStatus } from '@/lib/whatsapp/message-status-sync'
+import { sendPushToAccount } from '@/lib/push/send'
 
 // The `after()` callback in POST runs within this route's max duration.
 // Inbound processing can fan out to per-media Meta verification calls, so
@@ -807,6 +808,11 @@ async function processMessage(
   // so the broadcast's `replied_count` advances (via the aggregate
   // trigger installed in migration 003).
   await flagBroadcastReplyIfAny(accountId, contactRecord.id)
+  await sendPushToAccount(accountId, {
+  title: contactRecord.name || contactRecord.phone || 'New message',
+  body: contentText || `[${message.type}]`,
+  url: '/inbox',
+})
 
   // ============================================================
   // Flow runner dispatch.

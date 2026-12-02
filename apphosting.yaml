@@ -30,3 +30,5 @@ env:
     secret: meta-app-secret
   - variable: AUTOMATION_CRON_SECRET
     secret: automation-cron-secret
+  - variable: FIREBASE_SERVICE_ACCOUNT
+    secret: firebase-service-account
