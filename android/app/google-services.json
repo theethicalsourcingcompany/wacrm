@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "741150454284",
+    "project_id": "tesoco-wacrm",
+    "storage_bucket": "tesoco-wacrm.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:741150454284:android:bd95ad5c04c92cb79b3429",
+        "android_client_info": {
+          "package_name": "com.theethicalsourcingcompany.wacrm"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCrPrYg1SevDLZ8xzGALEJ0fuVVOyGiFTo"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

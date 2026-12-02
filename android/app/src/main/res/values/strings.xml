@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">WA TESOCO</string>
+    <string name="title_activity_main">WA TESOCO</string>
+    <string name="package_name">com.theethicalsourcingcompany.wacrm</string>
+    <string name="custom_url_scheme">com.theethicalsourcingcompany.wacrm</string>
+</resources>
