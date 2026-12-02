@@ -32,7 +32,10 @@ export async function sendPushToAccount(
       tokens,
       notification: { title: p.title, body: p.body.slice(0, 180) },
       data: { url: p.url },
-      android: { priority: 'high' },
+            android: {
+        priority: 'high',
+        notification: { channelId: 'wa_messages_v1', sound: 'wa_crm_tone' },
+      },
     })
 
     const dead: string[] = []
