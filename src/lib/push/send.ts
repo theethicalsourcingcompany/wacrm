@@ -1,13 +1,12 @@
-import admin from 'firebase-admin'
+import { initializeApp, getApps, getApp, cert } from 'firebase-admin/app'
+import { getMessaging } from 'firebase-admin/messaging'
 import { createClient } from '@supabase/supabase-js'
 
 function firebaseApp() {
-  if (admin.apps.length) return admin.app()
+  if (getApps().length) return getApp()
   const raw = process.env.FIREBASE_SERVICE_ACCOUNT
   if (!raw) return null
-  return admin.initializeApp({
-    credential: admin.credential.cert(JSON.parse(raw)),
-  })
+  return initializeApp({ credential: cert(JSON.parse(raw)) })
 }
 
 export async function sendPushToAccount(
@@ -29,7 +28,7 @@ export async function sendPushToAccount(
     const tokens = (data ?? []).map((r: { token: string }) => r.token)
     if (tokens.length === 0) return
 
-    const res = await app.messaging().sendEachForMulticast({
+    const res = await getMessaging(app).sendEachForMulticast({
       tokens,
       notification: { title: p.title, body: p.body.slice(0, 180) },
       data: { url: p.url },
@@ -37,7 +36,7 @@ export async function sendPushToAccount(
     })
 
     const dead: string[] = []
-    res.responses.forEach((r, i) => {
+    res.responses.forEach((r: { error?: { code?: string } }, i: number) => {
       const code = r.error?.code
       if (
         code === 'messaging/registration-token-not-registered' ||
