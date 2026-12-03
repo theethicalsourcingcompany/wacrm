@@ -1153,16 +1153,21 @@ async function parseMessageContent(
       }
       return empty
 
-        case 'order': {
+            case 'order': {
       const items = message.order?.product_items ?? []
       if (items.length === 0) {
         return { ...empty, contentText: '🛒 Order received' }
       }
+      const names = await lookupProductNames(
+        message.order?.catalog_id ?? '',
+        items.map((i) => i.product_retailer_id),
+        accessToken
+      )
       const currency = items[0].currency
       const fmt = (n: number) => n.toLocaleString('en-IN')
       const lines = items.map(
         (i) =>
-          `• ${i.product_retailer_id} × ${i.quantity} — ${i.currency} ${fmt(i.item_price * i.quantity)}`
+          `• ${names[i.product_retailer_id] ?? i.product_retailer_id} × ${i.quantity} — ${i.currency} ${fmt(i.item_price * i.quantity)}`
       )
       const total = items.reduce((s, i) => s + i.item_price * i.quantity, 0)
       const note = message.order?.text ? `\nNote: ${message.order.text}` : ''
