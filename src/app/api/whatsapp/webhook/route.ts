@@ -33,6 +33,7 @@ import {
 } from '@/lib/whatsapp/template-webhook'
 import { applyMessageStatus } from '@/lib/whatsapp/message-status-sync'
 import { sendPushToAccount } from '@/lib/push/send'
+import { lookupProductNames } from '@/lib/whatsapp/catalog-lookup'
 
 // The `after()` callback in POST runs within this route's max duration.
 // Inbound processing can fan out to per-media Meta verification calls, so
