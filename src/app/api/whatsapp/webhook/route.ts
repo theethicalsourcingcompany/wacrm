@@ -77,6 +77,16 @@ interface WhatsAppMessage {
   sticker?: { id: string; mime_type: string }
   location?: { latitude: number; longitude: number; name?: string; address?: string }
   reaction?: { message_id: string; emoji: string }
+    order?: {
+    catalog_id: string
+    text?: string
+    product_items: Array<{
+      product_retailer_id: string
+      quantity: number
+      item_price: number
+      currency: string
+    }>
+  }
   /**
    * Set when the customer taps a button or list row on an interactive
    * message we sent. `button_reply.id` / `list_reply.id` is whatever id
@@ -1143,7 +1153,25 @@ async function parseMessageContent(
       }
       return empty
 
-    case 'reaction':
+        case 'order': {
+      const items = message.order?.product_items ?? []
+      if (items.length === 0) {
+        return { ...empty, contentText: '🛒 Order received' }
+      }
+      const currency = items[0].currency
+      const fmt = (n: number) => n.toLocaleString('en-IN')
+      const lines = items.map(
+        (i) =>
+          `• ${i.product_retailer_id} × ${i.quantity} — ${i.currency} ${fmt(i.item_price * i.quantity)}`
+      )
+      const total = items.reduce((s, i) => s + i.item_price * i.quantity, 0)
+      const note = message.order?.text ? `\nNote: ${message.order.text}` : ''
+      return {
+        ...empty,
+        contentText: `🛒 Order received\n${lines.join('\n')}\nTotal: ${currency} ${fmt(total)}${note}`,
+      }
+    }
+      case 'reaction':
       return { ...empty, contentText: message.reaction?.emoji || null }
 
     case 'interactive': {
