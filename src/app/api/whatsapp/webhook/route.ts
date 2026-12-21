@@ -43,6 +43,7 @@ import {
   buildWaOrderNumber,
   syncWhatsAppOrderToWebsite,
 } from '@/lib/tesoco-website-sync'
+import { applyLocationPinToOpenOrder } from '@/lib/whatsapp/order-automation'
 
 // The `after()` callback in POST runs within this route's max duration.
 // Inbound processing can fan out to per-media Meta verification calls, so
@@ -817,6 +818,7 @@ async function processMessage(
           catalog_id: orderPayload.catalog_id,
           customer_note: orderPayload.customer_note,
           currency: orderPayload.currency,
+          subtotal_amount: orderPayload.total_amount,
           total_amount: orderPayload.total_amount,
           items: orderPayload.items,
           status: 'received',
@@ -857,6 +859,22 @@ async function processMessage(
           .eq('id', orderRow.id)
       }
     }
+  }
+
+  // Option B: when the customer shares a WhatsApp Location Pin, update
+  // distance, delivery fee & total on their latest open WhatsApp order
+  // in both Supabase and Website Firestore (and send Razorpay link + QR
+  // automatically if Online payment is selected).
+  if (message.type === 'location' && message.location) {
+    await applyLocationPinToOpenOrder({
+      db: supabaseAdmin(),
+      accountId,
+      conversationId: conversation.id,
+      latitude: message.location.latitude,
+      longitude: message.location.longitude,
+      name: message.location.name,
+      address: message.location.address,
+    })
   }
 
   const isFirstInboundMessage = await claimFirstInboundMessage(
