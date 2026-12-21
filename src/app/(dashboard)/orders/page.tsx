@@ -257,7 +257,7 @@ export default function OrdersPage() {
               : o,
           ),
         );
-        toast.success("Razorpay payment link & QR sent on WhatsApp");
+        toast.success("Razorpay payment button sent on WhatsApp");
       } catch (err) {
         toast.error(err instanceof Error ? err.message : "Could not send payment link");
       } finally {
@@ -762,30 +762,6 @@ export default function OrdersPage() {
                             )}
                           </div>
                         </div>
-
-                        {order.qr_image_url && !isPaid && (
-                          <div className="flex items-center gap-3 rounded-lg border border-border bg-background p-3 text-xs">
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img
-                              src={order.qr_image_url}
-                              alt="Razorpay UPI QR"
-                              className="h-20 w-20 rounded border border-border bg-white object-contain"
-                            />
-                            <div className="space-y-1">
-                              <p className="font-medium">Active Razorpay UPI QR</p>
-                              <p className="text-muted-foreground">
-                                Sent{" "}
-                                {order.payment_link_sent_at
-                                  ? format(
-                                      new Date(order.payment_link_sent_at),
-                                      "dd MMM, h:mm a",
-                                    )
-                                  : "recently"}
-                                . Auto-confirms when paid.
-                              </p>
-                            </div>
-                          </div>
-                        )}
 
                         <OrderCard
                           order={{

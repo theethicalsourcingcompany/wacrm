@@ -1,17 +1,20 @@
 // ============================================================
-// Option B WhatsApp Order Automation:
-//   1. When customer shares a WhatsApp Location Pin (`type: location`),
-//      calculate road distance & delivery fee from Koyambedu Market Hub
-//      (matching Tesoco-Website), update Supabase + Website Firestore,
-//      and send the Razorpay Payment Link + UPI QR if Online payment
-//      is selected (skipping COD).
-//   2. When the AI Agent emits the structured `Order Details Received:`
-//      block, parse Name / Phone / Address / Landmark / Delivery Slot /
-//      Payment Method, update Supabase + Website Firestore, and send
-//      the Razorpay Payment Link + UPI QR if Location Pin + Online
-//      payment are now both present.
-//   3. Manual `sendOrderPaymentLinkAndQr` helper is also exposed for
-//      staff clicking "Send Payment Link" on /orders.
+// Option B WhatsApp Button-Guided Order Automation (NO QR code):
+//   1. When a catalog order arrives (`case 'order'`), send a native
+//      WhatsApp `Send Location` button (`location_request_message`).
+//   2. When customer shares a GPS pin (`case 'location'`), compute
+//      road distance & delivery fee from Koyambedu Hub, update
+//      Supabase + Website Firestore, and send Delivery Slot buttons.
+//   3. When customer taps a Delivery Slot button (`order_slot_*`),
+//      update Supabase + Website Firestore and send Payment Method
+//      buttons (`Online (UPI/Card)` / `Cash on Delivery`).
+//   4. When customer taps `Online` (`order_pay_online`), create a
+//      2-hour Razorpay Payment Link (which includes UPI QR inside)
+//      and send it as a tappable `Pay Now ₹XXX` `cta_url` button!
+//      When customer taps `COD` (`order_pay_cod`), confirm COD and
+//      ask for Name, Flat/House No. & Landmark.
+//   5. AI Agent's `Order Details Received:` summary continues to
+//      capture Name, Full Address & Landmark and sync to Website.
 // ============================================================
 
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -21,7 +24,6 @@ import {
   MIN_ORDER_SUBTOTAL_INR,
   calculateDeliveryFeeByDistance,
   createRazorpayPaymentLink,
-  createRazorpayUpiQr,
   estimateRoadDistanceKm,
   parseOrderDetailsSummary,
 } from '@/lib/razorpay';
@@ -31,12 +33,201 @@ import {
 } from '@/lib/tesoco-website-sync';
 import { sendMessageToConversation } from '@/lib/whatsapp/send-message';
 import { resolveConversationByPhone } from '@/lib/whatsapp/resolve-conversation';
+import {
+  sendInteractiveCtaUrl,
+  sendLocationRequestMessage,
+} from '@/lib/whatsapp/meta-api';
+import { loadAccountMetaCredentials } from '@/lib/flows/meta-send';
+import { resolveContactSendTarget } from '@/lib/whatsapp/wa-identity';
 import type { OrderSource } from '@/types';
+
+const SLOT_BY_REPLY_ID: Record<string, string> = {
+  order_slot_morning: 'Morning (7:00 AM - 10:00 AM)',
+  order_slot_midday: 'Midday (11:00 AM - 2:00 PM)',
+  order_slot_evening: 'Evening (4:00 PM - 7:00 PM)',
+};
 
 function formatInr(amount: number): string {
   return `₹${Math.round(amount).toLocaleString('en-IN')}`;
 }
 
+async function resolveSendTarget(
+  db: SupabaseClient,
+  accountId: string,
+  conversationId: string
+): Promise<{
+  phoneNumberId: string;
+  accessToken: string;
+  to: string;
+  contactId: string;
+} | null> {
+  const { data: conv } = await db
+    .from('conversations')
+    .select('contact_id, contact:contacts(id, phone, wa_user_id)')
+    .eq('account_id', accountId)
+    .eq('id', conversationId)
+    .maybeSingle();
+
+  const contact = Array.isArray(conv?.contact) ? conv.contact[0] : conv?.contact;
+  if (!contact) return null;
+
+  const resolved = resolveContactSendTarget({
+    phone: (contact.phone as string | null) ?? null,
+    wa_user_id: (contact.wa_user_id as string | null) ?? null,
+  });
+  if (!resolved) return null;
+
+  const { phoneNumberId, accessToken } = await loadAccountMetaCredentials(
+    db,
+    accountId
+  );
+
+  return { phoneNumberId, accessToken, to: resolved.target, contactId: String(contact.id) };
+}
+
+async function persistOutboundLog(
+  db: SupabaseClient,
+  conversationId: string,
+  messageId: string,
+  contentText: string,
+  senderId: string | null = null
+): Promise<void> {
+  await db
+    .from('messages')
+    .insert({
+      conversation_id: conversationId,
+      sender_type: 'agent',
+      sender_id: senderId,
+      content_type: 'text',
+      content_text: contentText,
+      message_id: messageId,
+      status: 'sent',
+    })
+    .then(() => undefined, () => undefined);
+  await db
+    .from('conversations')
+    .update({
+      last_message_text: contentText.slice(0, 200),
+      last_message_at: new Date().toISOString(),
+    })
+    .eq('id', conversationId)
+    .then(() => undefined, () => undefined);
+}
+
+/**
+ * Step 1: Send native WhatsApp "Send Location" button right after a
+ * catalog order arrives.
+ */
+export async function sendOrderLocationRequest(args: {
+  db: SupabaseClient;
+  accountId: string;
+  conversationId: string;
+  orderNumber: string;
+  totalAmount: number;
+}): Promise<void> {
+  try {
+    const { db, accountId, conversationId, orderNumber, totalAmount } = args;
+    if (totalAmount < MIN_ORDER_SUBTOTAL_INR) {
+      await sendMessageToConversation(db, accountId, {
+        conversationId,
+        messageType: 'text',
+        contentText: `Thank you for ordering from *TESOCO* (${orderNumber})! Note that our minimum order subtotal is ${formatInr(MIN_ORDER_SUBTOTAL_INR)} (your current cart is ${formatInr(totalAmount)}). Please add a few more items or reply here if you'd like help!`,
+      }).catch(() => {});
+      return;
+    }
+
+    const target = await resolveSendTarget(db, accountId, conversationId);
+    if (!target) return;
+
+    const bodyText = `Thank you for your *TESOCO* order *${orderNumber}* (${formatInr(totalAmount)})! 🍎\n\nTap *Send Location* below so we can calculate the exact delivery fee from Koyambedu Hub and proceed to checkout.`;
+
+    const sent = await sendLocationRequestMessage({
+      phoneNumberId: target.phoneNumberId,
+      accessToken: target.accessToken,
+      to: target.to,
+      bodyText,
+    });
+    await persistOutboundLog(db, conversationId, sent.messageId, bodyText);
+  } catch (err) {
+    console.warn(
+      '[order-automation] sendOrderLocationRequest failed:',
+      err instanceof Error ? err.message : err
+    );
+  }
+}
+
+async function sendDeliverySlotButtons(args: {
+  db: SupabaseClient;
+  accountId: string;
+  conversationId: string;
+  orderNumber: string;
+  distanceKm: number;
+  subtotal: number;
+  deliveryFee: number;
+  total: number;
+}): Promise<void> {
+  const { db, accountId, conversationId, orderNumber, distanceKm, subtotal, deliveryFee, total } =
+    args;
+
+  const bodyText = [
+    `Location received for order *${orderNumber}* (~${distanceKm} km from Koyambedu Hub).`,
+    `Subtotal: ${formatInr(subtotal)}`,
+    `Delivery Fee: ${formatInr(deliveryFee)}`,
+    `*Total Payable: ${formatInr(total)}*`,
+    '',
+    'Please tap your preferred *Delivery Slot*:',
+  ].join('\n');
+
+  await sendMessageToConversation(db, accountId, {
+    conversationId,
+    messageType: 'interactive',
+    interactivePayload: {
+      kind: 'buttons',
+      body: bodyText,
+      buttons: [
+        { id: 'order_slot_morning', title: 'Morning 7-10 AM' },
+        { id: 'order_slot_midday', title: 'Midday 11-2 PM' },
+        { id: 'order_slot_evening', title: 'Evening 4-7 PM' },
+      ],
+    },
+  });
+}
+
+async function sendPaymentMethodButtons(args: {
+  db: SupabaseClient;
+  accountId: string;
+  conversationId: string;
+  orderNumber: string;
+  slot: string;
+  total: number;
+}): Promise<void> {
+  const { db, accountId, conversationId, orderNumber, slot, total } = args;
+
+  const bodyText = [
+    `Delivery Slot saved: *${slot}*`,
+    `Order *${orderNumber}* · Total: *${formatInr(total)}*`,
+    '',
+    'How would you like to pay?',
+  ].join('\n');
+
+  await sendMessageToConversation(db, accountId, {
+    conversationId,
+    messageType: 'interactive',
+    interactivePayload: {
+      kind: 'buttons',
+      body: bodyText,
+      buttons: [
+        { id: 'order_pay_online', title: 'Online (UPI / Card)' },
+        { id: 'order_pay_cod', title: 'Cash on Delivery' },
+      ],
+    },
+  });
+}
+
+/**
+ * Send Razorpay Payment Link as a native WhatsApp `cta_url` button
+ * (no standalone QR image — Razorpay's checkout page includes UPI QR).
+ */
 export async function sendOrderPaymentLinkAndQr(args: {
   db: SupabaseClient;
   accountId: string;
@@ -56,7 +247,7 @@ export async function sendOrderPaymentLinkAndQr(args: {
   const { data: order, error: fetchErr } = await db
     .from('orders')
     .select(
-      'id, account_id, conversation_id, contact_id, whatsapp_message_id, order_source, order_number, external_order_id, customer_name, customer_phone, subtotal_amount, delivery_fee, total_amount, distance_km, payment_method, payment_status, payment_link_url, qr_image_url, payment_link_sent_at, contact:contacts(name, phone)'
+      'id, account_id, conversation_id, contact_id, whatsapp_message_id, order_source, order_number, external_order_id, customer_name, customer_phone, subtotal_amount, delivery_fee, total_amount, distance_km, payment_method, payment_status, payment_link_url, payment_link_sent_at, contact:contacts(name, phone)'
     )
     .eq('account_id', accountId)
     .eq('id', orderId)
@@ -120,25 +311,14 @@ export async function sendOrderPaymentLinkAndQr(args: {
       ? Number(order.distance_km)
       : null;
 
-  const description = `TESOCO Order ${orderNumber}`;
-
-  const [linkRes, qrRes] = await Promise.all([
-    createRazorpayPaymentLink({
-      orderId: String(order.id),
-      orderNumber,
-      amountInr: totalAmount,
-      customerName,
-      customerPhone,
-      description,
-    }),
-    createRazorpayUpiQr({
-      orderId: String(order.id),
-      orderNumber,
-      amountInr: totalAmount,
-      customerName,
-      description,
-    }),
-  ]);
+  const linkRes = await createRazorpayPaymentLink({
+    orderId: String(order.id),
+    orderNumber,
+    amountInr: totalAmount,
+    customerName,
+    customerPhone,
+    description: `TESOCO Order ${orderNumber}`,
+  });
 
   if (!linkRes.ok || !linkRes.shortUrl) {
     return {
@@ -147,23 +327,19 @@ export async function sendOrderPaymentLinkAndQr(args: {
     };
   }
 
-  const nowIso = new Date().toISOString();
   await db
     .from('orders')
     .update({
       payment_link_id: linkRes.id ?? null,
       payment_link_url: linkRes.shortUrl,
-      qr_code_id: qrRes.ok ? (qrRes.id ?? null) : null,
-      qr_image_url: qrRes.ok ? (qrRes.imageUrl ?? null) : null,
-      payment_link_sent_at: nowIso,
+      qr_code_id: null,
+      qr_image_url: null,
+      payment_link_sent_at: new Date().toISOString(),
     })
     .eq('account_id', accountId)
     .eq('id', order.id);
 
-  const lines = [
-    `Hi ${customerName}, here is your secure payment link for *TESOCO* order *${orderNumber}*:`,
-    '',
-  ];
+  const lines = [`Order *${orderNumber}* is ready for payment!`];
   if (subtotal !== null && fee !== null) {
     lines.push(`Subtotal: ${formatInr(subtotal)}`);
     lines.push(
@@ -172,57 +348,54 @@ export async function sendOrderPaymentLinkAndQr(args: {
   }
   lines.push(`*Total Payable: ${formatInr(totalAmount)}*`);
   lines.push('');
-  lines.push(`Pay online (UPI / Card / NetBanking): ${linkRes.shortUrl}`);
-  if (qrRes.ok && qrRes.imageUrl) {
-    lines.push('Or scan the attached UPI QR code above.');
-  }
-  lines.push('');
-  lines.push('This link & QR expire in 2 hours. Once paid, your order is automatically confirmed!');
-
-  const caption = lines.join('\n');
+  lines.push('Tap *Pay Now* below for UPI QR, GPay, PhonePe, Cards, or NetBanking.');
+  lines.push('Please also reply with your *Name, Flat/House No. & Landmark* for the rider.');
+  const bodyText = lines.join('\n');
 
   try {
-    if (qrRes.ok && qrRes.imageUrl) {
-      await sendMessageToConversation(db, accountId, {
-        conversationId,
-        messageType: 'image',
-        mediaUrl: qrRes.imageUrl,
-        contentText: caption,
-        senderId,
+    const target = await resolveSendTarget(db, accountId, conversationId);
+    if (target) {
+      const sent = await sendInteractiveCtaUrl({
+        phoneNumberId: target.phoneNumberId,
+        accessToken: target.accessToken,
+        to: target.to,
+        headerText: 'TESOCO Secure Checkout',
+        bodyText,
+        footerText: 'Link expires in 2 hours · Powered by Razorpay',
+        buttonText: `Pay ${formatInr(totalAmount)}`,
+        url: linkRes.shortUrl,
       });
+      await persistOutboundLog(
+        db,
+        conversationId,
+        sent.messageId,
+        `${bodyText}\n${linkRes.shortUrl}`,
+        senderId
+      );
     } else {
-      await sendMessageToConversation(db, accountId, {
-        conversationId,
-        messageType: 'text',
-        contentText: caption,
-        senderId,
-      });
+      throw new Error('Could not resolve WhatsApp target');
     }
-  } catch (err) {
-    return {
-      sent: false,
-      paymentLinkUrl: linkRes.shortUrl,
-      qrImageUrl: qrRes.ok ? qrRes.imageUrl : null,
-      error:
-        err instanceof Error
-          ? err.message
-          : 'Created link, but failed to send WhatsApp message.',
-    };
+  } catch {
+    // Graceful fallback to plain text link if cta_url is rejected.
+    await sendMessageToConversation(db, accountId, {
+      conversationId,
+      messageType: 'text',
+      contentText: `${bodyText}\n\n${linkRes.shortUrl}`,
+      senderId,
+    });
   }
 
   return {
     sent: true,
     paymentLinkUrl: linkRes.shortUrl,
-    qrImageUrl: qrRes.ok ? qrRes.imageUrl : null,
+    qrImageUrl: null,
   };
 }
 
 /**
- * Called by WhatsApp webhook when a customer sends a `location` pin message.
- * Updates the customer's latest open WhatsApp API order with exact GPS coords,
- * road distance, and Koyambedu distance-slab delivery fee in BOTH Supabase
- * and Website Firestore. Automatically triggers Option B Razorpay link + QR
- * when Online payment is already selected.
+ * Step 2: Called by webhook on inbound `type: 'location'`.
+ * Updates GPS coords, distance, delivery fee & total in both Supabase
+ * and Website Firestore, then sends interactive Delivery Slot buttons.
  */
 export async function applyLocationPinToOpenOrder(args: {
   db: SupabaseClient;
@@ -251,7 +424,7 @@ export async function applyLocationPinToOpenOrder(args: {
     const { data: order } = await db
       .from('orders')
       .select(
-        'id, whatsapp_message_id, order_source, order_number, external_order_id, customer_name, delivery_address, subtotal_amount, total_amount, payment_method, payment_status, payment_link_sent_at'
+        'id, whatsapp_message_id, order_source, order_number, external_order_id, delivery_address, subtotal_amount, total_amount, payment_status'
       )
       .eq('account_id', accountId)
       .eq('conversation_id', conversationId)
@@ -334,33 +507,21 @@ export async function applyLocationPinToOpenOrder(args: {
       await sendMessageToConversation(db, accountId, {
         conversationId,
         messageType: 'text',
-        contentText: `Location received (~${distanceKm} km, delivery fee ${formatInr(deliveryFee)}). Note that TESOCO's minimum order subtotal is ${formatInr(MIN_ORDER_SUBTOTAL_INR)} (your current subtotal is ${formatInr(existingSubtotal)}). Please let us know if you'd like to add more items!`,
+        contentText: `Location received (~${distanceKm} km, delivery fee ${formatInr(deliveryFee)}). Our minimum order subtotal is ${formatInr(MIN_ORDER_SUBTOTAL_INR)} (current subtotal: ${formatInr(existingSubtotal)}). Please let us know if you'd like to add more items!`,
       }).catch(() => {});
       return;
     }
 
-    const pm = String(order.payment_method || '').toUpperCase();
-    const isOnline = pm === 'RAZORPAY' || pm === 'UPI' || pm === 'CARD';
-
-    if (isOnline && !order.payment_link_sent_at) {
-      await sendOrderPaymentLinkAndQr({
-        db,
-        accountId,
-        orderId: String(order.id),
-      });
-    } else if (pm === 'COD') {
-      await sendMessageToConversation(db, accountId, {
-        conversationId,
-        messageType: 'text',
-        contentText: `Location received for order *${orderNumber}* (~${distanceKm} km from Koyambedu Hub).\nSubtotal: ${formatInr(existingSubtotal)}\nDelivery Fee: ${formatInr(deliveryFee)}\n*Total (COD): ${formatInr(updatedTotal)}*\nOur team will confirm your delivery slot shortly!`,
-      }).catch(() => {});
-    } else {
-      await sendMessageToConversation(db, accountId, {
-        conversationId,
-        messageType: 'text',
-        contentText: `Location received for order *${orderNumber}* (~${distanceKm} km from Koyambedu Hub).\nSubtotal: ${formatInr(existingSubtotal)}\nDelivery Fee: ${formatInr(deliveryFee)}\n*Updated Total: ${formatInr(updatedTotal)}*\nPlease share any remaining details (Name, Address, Landmark, Delivery Slot) and reply *Online* or *COD* to proceed!`,
-      }).catch(() => {});
-    }
+    await sendDeliverySlotButtons({
+      db,
+      accountId,
+      conversationId,
+      orderNumber,
+      distanceKm,
+      subtotal: existingSubtotal,
+      deliveryFee,
+      total: updatedTotal,
+    });
   } catch (err) {
     console.error(
       '[order-automation] applyLocationPinToOpenOrder failed:',
@@ -370,10 +531,125 @@ export async function applyLocationPinToOpenOrder(args: {
 }
 
 /**
+ * Steps 3 & 4: Handle taps on our Delivery Slot and Payment Method buttons.
+ * Returns `true` if the tap was consumed so AI auto-reply won't double-text.
+ */
+export async function handleOrderInteractiveReply(args: {
+  db: SupabaseClient;
+  accountId: string;
+  conversationId: string;
+  replyId: string;
+}): Promise<boolean> {
+  const { db, accountId, conversationId, replyId } = args;
+
+  const isSlotReply = replyId in SLOT_BY_REPLY_ID;
+  const isPayReply = replyId === 'order_pay_online' || replyId === 'order_pay_cod';
+  if (!isSlotReply && !isPayReply) return false;
+
+  try {
+    const { data: order } = await db
+      .from('orders')
+      .select(
+        'id, whatsapp_message_id, order_source, order_number, external_order_id, total_amount, payment_status'
+      )
+      .eq('account_id', accountId)
+      .eq('conversation_id', conversationId)
+      .eq('order_source', 'whatsapp_api')
+      .in('status', ['received', 'confirmed'])
+      .neq('payment_status', 'paid')
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (!order) return false;
+
+    const orderNumber =
+      ((order.order_number || '') as string).trim() ||
+      buildWaOrderNumber(String(order.whatsapp_message_id || order.id));
+    const total = Number(order.total_amount) || 0;
+
+    if (isSlotReply) {
+      const slot = SLOT_BY_REPLY_ID[replyId];
+      await db
+        .from('orders')
+        .update({ delivery_slot: slot })
+        .eq('account_id', accountId)
+        .eq('id', order.id);
+
+      await syncOrderDetailsToWebsite({
+        externalOrderId: order.external_order_id,
+        wacrmOrderId: String(order.id),
+        orderSource: order.order_source as OrderSource,
+        patch: { deliverySlot: slot },
+      });
+
+      await sendPaymentMethodButtons({
+        db,
+        accountId,
+        conversationId,
+        orderNumber,
+        slot,
+        total,
+      });
+      return true;
+    }
+
+    if (replyId === 'order_pay_online') {
+      await db
+        .from('orders')
+        .update({ payment_method: 'RAZORPAY', payment_status: 'pending' })
+        .eq('account_id', accountId)
+        .eq('id', order.id);
+
+      await syncOrderDetailsToWebsite({
+        externalOrderId: order.external_order_id,
+        wacrmOrderId: String(order.id),
+        orderSource: order.order_source as OrderSource,
+        patch: { paymentMethod: 'RAZORPAY', paymentStatus: 'pending_cod' },
+      });
+
+      await sendOrderPaymentLinkAndQr({
+        db,
+        accountId,
+        orderId: String(order.id),
+        force: true,
+      });
+      return true;
+    }
+
+    // Cash on Delivery
+    await db
+      .from('orders')
+      .update({ payment_method: 'COD', payment_status: 'pending_cod' })
+      .eq('account_id', accountId)
+      .eq('id', order.id);
+
+    await syncOrderDetailsToWebsite({
+      externalOrderId: order.external_order_id,
+      wacrmOrderId: String(order.id),
+      orderSource: order.order_source as OrderSource,
+      patch: { paymentMethod: 'COD', paymentStatus: 'pending_cod' },
+    });
+
+    await sendMessageToConversation(db, accountId, {
+      conversationId,
+      messageType: 'text',
+      contentText: `Cash on Delivery selected for order *${orderNumber}* (*${formatInr(total)}*)! ✅\n\nPlease reply with your *Full Name, Flat/House No. & Landmark* so our Koyambedu dispatch team can confirm your order.`,
+    });
+    return true;
+  } catch (err) {
+    console.error(
+      '[order-automation] handleOrderInteractiveReply failed:',
+      err instanceof Error ? err.message : err
+    );
+    return true;
+  }
+}
+
+/**
  * Called right after AI auto-reply sends a message. Parses the structured
- * `Order Details Received:` summary block, updates Supabase + Website
- * Firestore, and triggers Option B Razorpay Payment Link + UPI QR if
- * Location Pin + Online payment are now both ready.
+ * `Order Details Received:` summary block and syncs Name / Phone / Address /
+ * Landmark / Delivery Slot / Payment Method to Supabase + Website Firestore.
  */
 export async function applyOrderDetailsSummaryToOpenOrder(args: {
   db: SupabaseClient;
@@ -389,14 +665,11 @@ export async function applyOrderDetailsSummaryToOpenOrder(args: {
 
     const { data: order } = await db
       .from('orders')
-      .select(
-        'id, order_source, external_order_id, delivery_lat, delivery_lng, distance_km, subtotal_amount, total_amount, payment_status, payment_link_sent_at'
-      )
+      .select('id, order_source, external_order_id, payment_status')
       .eq('account_id', accountId)
       .eq('conversation_id', conversationId)
       .eq('order_source', 'whatsapp_api')
       .in('status', ['received', 'confirmed'])
-      .neq('payment_status', 'paid')
       .order('created_at', { ascending: false })
       .limit(1)
       .maybeSingle();
@@ -426,15 +699,12 @@ export async function applyOrderDetailsSummaryToOpenOrder(args: {
       dbUpdate.delivery_slot = parsed.deliverySlot;
       webPatch.deliverySlot = parsed.deliverySlot;
     }
-    if (parsed.paymentMethod) {
+    if (parsed.paymentMethod && order.payment_status !== 'paid') {
       dbUpdate.payment_method = parsed.paymentMethod;
       webPatch.paymentMethod = parsed.paymentMethod;
-      if (order.payment_status !== 'paid') {
-        const nextPayStatus =
-          parsed.paymentMethod === 'COD' ? 'pending_cod' : 'pending';
-        dbUpdate.payment_status = nextPayStatus;
-        webPatch.paymentStatus = 'pending_cod';
-      }
+      dbUpdate.payment_status =
+        parsed.paymentMethod === 'COD' ? 'pending_cod' : 'pending';
+      webPatch.paymentStatus = 'pending_cod';
     }
 
     if (Object.keys(dbUpdate).length === 0) return;
@@ -451,36 +721,6 @@ export async function applyOrderDetailsSummaryToOpenOrder(args: {
       orderSource: order.order_source as OrderSource,
       patch: webPatch,
     });
-
-    // Option B trigger: once Online payment + Location Pin + valid radius & subtotal are set!
-    const isOnline =
-      parsed.paymentMethod === 'RAZORPAY' ||
-      parsed.paymentMethod === 'UPI' ||
-      parsed.paymentMethod === 'CARD';
-    const hasLocation =
-      typeof order.delivery_lat === 'number' &&
-      typeof order.delivery_lng === 'number';
-    const distanceOk =
-      typeof order.distance_km === 'number' &&
-      order.distance_km <= MAX_DELIVERY_DISTANCE_KM;
-    const subtotal =
-      order.subtotal_amount !== null && order.subtotal_amount !== undefined
-        ? Number(order.subtotal_amount)
-        : Number(order.total_amount) || 0;
-
-    if (
-      isOnline &&
-      hasLocation &&
-      distanceOk &&
-      subtotal >= MIN_ORDER_SUBTOTAL_INR &&
-      !order.payment_link_sent_at
-    ) {
-      await sendOrderPaymentLinkAndQr({
-        db,
-        accountId,
-        orderId: String(order.id),
-      });
-    }
   } catch (err) {
     console.error(
       '[order-automation] applyOrderDetailsSummaryToOpenOrder failed:',

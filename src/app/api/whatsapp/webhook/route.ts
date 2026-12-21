@@ -43,7 +43,11 @@ import {
   buildWaOrderNumber,
   syncWhatsAppOrderToWebsite,
 } from '@/lib/tesoco-website-sync'
-import { applyLocationPinToOpenOrder } from '@/lib/whatsapp/order-automation'
+import {
+  applyLocationPinToOpenOrder,
+  handleOrderInteractiveReply,
+  sendOrderLocationRequest,
+} from '@/lib/whatsapp/order-automation'
 
 // The `after()` callback in POST runs within this route's max duration.
 // Inbound processing can fan out to per-media Meta verification calls, so
@@ -858,6 +862,15 @@ async function processMessage(
           .update({ website_sync_error: syncResult.error })
           .eq('id', orderRow.id)
       }
+
+      // Start the button-guided checkout with a native WhatsApp "Send Location" button.
+      await sendOrderLocationRequest({
+        db: supabaseAdmin(),
+        accountId,
+        conversationId: conversation.id,
+        orderNumber,
+        totalAmount: orderPayload.total_amount,
+      })
     }
   }
 
@@ -937,6 +950,20 @@ async function processMessage(
   // no active flows take the runner's early-exit "no_match" path
   // basically for free (one indexed SELECT for the active run).
   // ============================================================
+  // Handle TESOCO button-guided order taps (Delivery Slot & Payment Method)
+  // before flows/AI so the customer gets the next button step cleanly with no double-reply.
+  if (interactiveReplyId) {
+    const orderButtonConsumed = await handleOrderInteractiveReply({
+      db: supabaseAdmin(),
+      accountId,
+      conversationId: conversation.id,
+      replyId: interactiveReplyId,
+    })
+    if (orderButtonConsumed) {
+      return
+    }
+  }
+
   const flowResult = await dispatchInboundToFlows({
     accountId,
     userId: configOwnerUserId,
