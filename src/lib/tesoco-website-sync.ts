@@ -15,7 +15,7 @@
 // ============================================================
 
 import { initializeApp, getApps, getApp, cert, type App } from 'firebase-admin/app';
-import { getFirestore, FieldValue } from 'firebase-admin/firestore';
+import { getFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
 import type { OrderItemSnapshot, OrderSource, OrderStatus } from '@/types';
 
 const WEBSITE_APP_NAME = 'tesoco-website-sync';
@@ -120,6 +120,7 @@ export interface BuildWebsiteOrderInput {
   totalAmount: number;
   status: OrderStatus;
   items: OrderItemSnapshot[];
+  createdAtIso?: string | null;
 }
 
 /**
@@ -244,9 +245,14 @@ export async function syncWhatsAppOrderToWebsite(
         updatedAt: FieldValue.serverTimestamp(),
       });
     } else {
+      const parsedCreated = input.createdAtIso ? new Date(input.createdAtIso) : null;
+      const createdAtValue =
+        parsedCreated && Number.isFinite(parsedCreated.getTime())
+          ? Timestamp.fromDate(parsedCreated)
+          : FieldValue.serverTimestamp();
       await ref.set({
         ...orderDoc,
-        createdAt: FieldValue.serverTimestamp(),
+        createdAt: createdAtValue,
         updatedAt: FieldValue.serverTimestamp(),
       });
     }
@@ -306,5 +312,106 @@ export async function syncOrderStatusToWebsite(params: {
     const message = err instanceof Error ? err.message : 'Firestore status sync failed';
     console.error('[tesoco-website-sync] status sync failed:', message);
     return { synced: false, error: message.slice(0, 300) };
+  }
+}
+
+export interface WebsiteOrderRecord {
+  id: string;
+  orderNumber: string;
+  orderSource: OrderSource;
+  wacrmOrderId: string | null;
+  customerNote: string | null;
+  customerName: string;
+  customerPhone: string;
+  deliveryAddress: string;
+  deliverySlot: string;
+  paymentMethod: string;
+  paymentStatus: string;
+  status: string;
+  totalInr: number;
+  createdAtIso: string;
+  items: Array<{
+    productId: string;
+    name: string;
+    unit: string | null;
+    priceInr: number;
+    qty: number;
+    imageUrl: string | null;
+  }>;
+}
+
+function toIsoString(val: unknown): string {
+  if (val && typeof val === 'object') {
+    if ('toDate' in val && typeof (val as { toDate?: unknown }).toDate === 'function') {
+      return (val as { toDate: () => Date }).toDate().toISOString();
+    }
+    if ('seconds' in val && typeof (val as { seconds?: unknown }).seconds === 'number') {
+      return new Date((val as { seconds: number }).seconds * 1000).toISOString();
+    }
+  }
+  if (typeof val === 'string') {
+    const parsed = new Date(val);
+    if (Number.isFinite(parsed.getTime())) return parsed.toISOString();
+  }
+  return new Date().toISOString();
+}
+
+/**
+ * Fetch orders from Tesoco-Website Firestore for manual two-way backfill.
+ */
+export async function fetchWebsiteOrdersFromFirestore(maxLimit = 200): Promise<{
+  configured: boolean;
+  orders: WebsiteOrderRecord[];
+  error?: string;
+}> {
+  try {
+    const db = getWebsiteFirestore();
+    if (!db) {
+      return { configured: false, orders: [] };
+    }
+
+    const snap = await db.collection('orders').limit(maxLimit).get();
+    const orders: WebsiteOrderRecord[] = snap.docs.map((doc) => {
+      const data = doc.data() as Record<string, unknown>;
+      const rawItems = Array.isArray(data.items) ? data.items : [];
+      const items = rawItems
+        .slice(0, 30)
+        .filter((i): i is Record<string, unknown> => Boolean(i && typeof i === 'object'))
+        .map((i) => ({
+          productId: String(i.productId || 'item').slice(0, 100),
+          name: String(i.name || 'Item').slice(0, 160),
+          unit: typeof i.unit === 'string' ? i.unit.slice(0, 40) : null,
+          priceInr: Number.isFinite(Number(i.priceInr)) ? Number(i.priceInr) : 0,
+          qty: Math.max(1, Math.round(Number(i.qty) || 1)),
+          imageUrl: typeof i.imageUrl === 'string' ? i.imageUrl.slice(0, 300) : null,
+        }));
+
+      return {
+        id: doc.id,
+        orderNumber: String(data.orderNumber || doc.id).slice(0, 32),
+        orderSource:
+          data.orderSource === 'whatsapp_api' ? 'whatsapp_api' : 'website',
+        wacrmOrderId:
+          typeof data.wacrmOrderId === 'string' ? data.wacrmOrderId.slice(0, 128) : null,
+        customerNote:
+          typeof data.customerNote === 'string' ? data.customerNote.slice(0, 500) : null,
+        customerName: String(data.customerName || 'Customer').slice(0, 100),
+        customerPhone: String(data.customerPhone || '').slice(0, 32),
+        deliveryAddress: String(data.deliveryAddress || '').slice(0, 300),
+        deliverySlot: String(data.deliverySlot || '').slice(0, 60),
+        paymentMethod: String(data.paymentMethod || '').slice(0, 24),
+        paymentStatus: String(data.paymentStatus || '').slice(0, 24),
+        status: String(data.status || 'confirmed'),
+        totalInr: Number.isFinite(Number(data.totalInr)) ? Number(data.totalInr) : 0,
+        createdAtIso: toIsoString(data.createdAt),
+        items,
+      };
+    });
+
+    return { configured: true, orders };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Failed to read Firestore orders';
+    console.error('[tesoco-website-sync] fetch orders failed:', message);
+    return { configured: true, orders: [], error: message.slice(0, 300) };
   }
 }
