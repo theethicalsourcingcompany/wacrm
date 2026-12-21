@@ -26,6 +26,8 @@ export type OrderStatus =
   | "delivered"
   | "cancelled";
 
+export type OrderSource = "website" | "whatsapp_api";
+
 export interface Order {
   id: string;
   account_id: string;
@@ -33,6 +35,17 @@ export interface Order {
   contact_id?: string | null;
   message_row_id?: string | null;
   whatsapp_message_id: string;
+  order_source: OrderSource;
+  order_number?: string | null;
+  external_order_id?: string | null;
+  customer_name?: string | null;
+  customer_phone?: string | null;
+  delivery_address?: string | null;
+  delivery_slot?: string | null;
+  payment_method?: string | null;
+  payment_status?: string | null;
+  website_synced_at?: string | null;
+  website_sync_error?: string | null;
   catalog_id?: string | null;
   customer_note?: string | null;
   currency: string;

@@ -39,6 +39,10 @@ import {
   lookupProductsForOrder,
   type OrderPayload,
 } from '@/lib/whatsapp/catalog-lookup'
+import {
+  buildWaOrderNumber,
+  syncWhatsAppOrderToWebsite,
+} from '@/lib/tesoco-website-sync'
 
 // The `after()` callback in POST runs within this route's max duration.
 // Inbound processing can fan out to per-media Meta verification calls, so
@@ -796,7 +800,8 @@ async function processMessage(
   // Best-effort so an orders insert failure never breaks inbound message handling.
   if (orderPayload) {
     const insertedMessageId = (insertedRows[0] as { id?: string } | undefined)?.id ?? null
-    const { error: orderErr } = await supabaseAdmin()
+    const orderNumber = buildWaOrderNumber(message.id)
+    const { data: orderRow, error: orderErr } = await supabaseAdmin()
       .from('orders')
       .upsert(
         {
@@ -805,6 +810,10 @@ async function processMessage(
           contact_id: contactRecord.id,
           message_row_id: insertedMessageId,
           whatsapp_message_id: message.id,
+          order_source: 'whatsapp_api',
+          order_number: orderNumber,
+          customer_name: contactRecord.name ?? null,
+          customer_phone: contactRecord.phone ?? null,
           catalog_id: orderPayload.catalog_id,
           customer_note: orderPayload.customer_note,
           currency: orderPayload.currency,
@@ -815,8 +824,38 @@ async function processMessage(
         },
         { onConflict: 'account_id,whatsapp_message_id', ignoreDuplicates: true }
       )
+      .select('id')
+      .maybeSingle()
     if (orderErr) {
       console.error('[webhook] failed to insert order record:', orderErr.message)
+    } else if (orderRow?.id) {
+      // Mirror WhatsApp API orders into TESOCO Website Firestore (best-effort).
+      const syncResult = await syncWhatsAppOrderToWebsite({
+        wacrmOrderId: orderRow.id,
+        orderNumber,
+        orderSource: 'whatsapp_api',
+        customerName: contactRecord.name ?? null,
+        customerPhone: contactRecord.phone ?? null,
+        customerNote: orderPayload.customer_note ?? null,
+        totalAmount: orderPayload.total_amount,
+        status: 'received',
+        items: orderPayload.items,
+      })
+      if (syncResult.synced) {
+        await supabaseAdmin()
+          .from('orders')
+          .update({
+            external_order_id: syncResult.firestoreDocId ?? null,
+            website_synced_at: new Date().toISOString(),
+            website_sync_error: null,
+          })
+          .eq('id', orderRow.id)
+      } else if (syncResult.error) {
+        await supabaseAdmin()
+          .from('orders')
+          .update({ website_sync_error: syncResult.error })
+          .eq('id', orderRow.id)
+      }
     }
   }
 

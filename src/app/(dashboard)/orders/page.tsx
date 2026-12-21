@@ -22,7 +22,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { OrderCard } from "@/components/orders/order-card";
-import type { Order, OrderStatus } from "@/types";
+import type { Order, OrderSource, OrderStatus } from "@/types";
 
 interface CatalogProductRow {
   id: string;
@@ -61,6 +61,16 @@ const STATUS_BADGE_CLASS: Record<OrderStatus, string> = {
   dispatched: "border-violet-500/40 bg-violet-500/10 text-violet-700 dark:text-violet-300",
   delivered: "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
   cancelled: "border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300",
+};
+
+const SOURCE_LABEL: Record<OrderSource, string> = {
+  website: "Website",
+  whatsapp_api: "WhatsApp API",
+};
+
+const SOURCE_BADGE_CLASS: Record<OrderSource, string> = {
+  website: "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300",
+  whatsapp_api: "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
 };
 
 function formatPrice(amount: number | null, currency: string): string {
@@ -102,6 +112,7 @@ export default function OrdersPage() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [ordersLoading, setOrdersLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState<OrderStatus | "all">("all");
+  const [sourceFilter, setSourceFilter] = useState<OrderSource | "all">("all");
   const [orderQuery, setOrderQuery] = useState("");
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
 
@@ -120,7 +131,7 @@ export default function OrdersPage() {
       const { data, error } = await supabase
         .from("orders")
         .select(
-          "id, account_id, conversation_id, contact_id, message_row_id, whatsapp_message_id, catalog_id, customer_note, currency, total_amount, items, status, created_at, updated_at, contact:contacts(id, name, phone, wa_username)",
+          "id, account_id, conversation_id, contact_id, message_row_id, whatsapp_message_id, order_source, order_number, external_order_id, customer_name, customer_phone, delivery_address, delivery_slot, payment_method, payment_status, website_synced_at, website_sync_error, catalog_id, customer_note, currency, total_amount, items, status, created_at, updated_at, contact:contacts(id, name, phone, wa_username)",
         )
         .eq("account_id", accountId)
         .order("created_at", { ascending: false })
@@ -129,6 +140,8 @@ export default function OrdersPage() {
       if (error) throw error;
       const normalized = (data ?? []).map((row) => ({
         ...row,
+        order_source:
+          row.order_source === "website" ? "website" : "whatsapp_api",
         contact: Array.isArray(row.contact) ? (row.contact[0] ?? null) : row.contact,
       })) as Order[];
       setOrders(normalized);
@@ -172,16 +185,33 @@ export default function OrdersPage() {
       if (!canWrite) return;
       setUpdatingOrderId(orderId);
       try {
-        const supabase = createClient();
-        const { error } = await supabase
-          .from("orders")
-          .update({ status: nextStatus })
-          .eq("id", orderId);
-        if (error) throw error;
+        const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/status`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: nextStatus, notifyCustomer: true }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(json?.error || `Could not update status (${res.status})`);
+        }
         setOrders((prev) =>
-          prev.map((o) => (o.id === orderId ? { ...o, status: nextStatus } : o)),
+          prev.map((o) =>
+            o.id === orderId
+              ? {
+                  ...o,
+                  status: nextStatus,
+                  website_synced_at: json.websiteSynced
+                    ? new Date().toISOString()
+                    : o.website_synced_at,
+                }
+              : o,
+          ),
         );
-        toast.success(`Order marked ${STATUS_LABEL[nextStatus]}`);
+        const notes: string[] = [`Order marked ${STATUS_LABEL[nextStatus]}`];
+        if (json.websiteSynced) notes.push("Website updated");
+        if (json.whatsappNotified) notes.push("WhatsApp sent");
+        if (json.whatsappError) notes.push(`WhatsApp failed: ${json.whatsappError}`);
+        toast.success(notes.join(" · "));
       } catch (err) {
         toast.error(err instanceof Error ? err.message : "Could not update status");
       } finally {
@@ -212,8 +242,15 @@ export default function OrdersPage() {
     const q = orderQuery.trim().toLowerCase();
     return orders.filter((order) => {
       if (statusFilter !== "all" && order.status !== statusFilter) return false;
+      const src: OrderSource =
+        order.order_source === "website" ? "website" : "whatsapp_api";
+      if (sourceFilter !== "all" && src !== sourceFilter) return false;
       if (!q) return true;
       const contactText = [
+        order.order_number,
+        order.customer_name,
+        order.customer_phone,
+        order.delivery_address,
         order.contact?.name,
         order.contact?.phone,
         order.contact?.wa_username,
@@ -227,7 +264,7 @@ export default function OrdersPage() {
         `${i.name ?? ""} ${i.product_retailer_id}`.toLowerCase().includes(q),
       );
     });
-  }, [orders, statusFilter, orderQuery]);
+  }, [orders, statusFilter, sourceFilter, orderQuery]);
 
   const categories = useMemo(() => {
     const set = new Set<string>();
@@ -266,7 +303,7 @@ export default function OrdersPage() {
             Orders &amp; Catalog
           </h1>
           <p className="text-sm text-muted-foreground">
-            Track WhatsApp catalog orders and view your synced products (read-only).
+            Track Website &amp; WhatsApp API orders and view your synced products (read-only).
           </p>
         </div>
 
@@ -330,45 +367,72 @@ export default function OrdersPage() {
       {tab === "orders" ? (
         <div className="space-y-4">
           {/* Filters */}
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex flex-wrap gap-1.5">
-              <button
-                type="button"
-                onClick={() => setStatusFilter("all")}
-                className={cn(
-                  "rounded-full border px-2.5 py-1 text-xs font-medium transition-colors",
-                  statusFilter === "all"
-                    ? "border-primary bg-primary text-primary-foreground"
-                    : "border-border bg-background text-muted-foreground hover:bg-muted",
-                )}
-              >
-                All
-              </button>
-              {ORDER_STATUSES.map((status) => (
+          <div className="space-y-2.5">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-wrap gap-1.5">
                 <button
-                  key={status}
                   type="button"
-                  onClick={() => setStatusFilter(status)}
+                  onClick={() => setStatusFilter("all")}
                   className={cn(
                     "rounded-full border px-2.5 py-1 text-xs font-medium transition-colors",
-                    statusFilter === status
+                    statusFilter === "all"
                       ? "border-primary bg-primary text-primary-foreground"
                       : "border-border bg-background text-muted-foreground hover:bg-muted",
                   )}
                 >
-                  {STATUS_LABEL[status]}
+                  All
                 </button>
-              ))}
+                {ORDER_STATUSES.map((status) => (
+                  <button
+                    key={status}
+                    type="button"
+                    onClick={() => setStatusFilter(status)}
+                    className={cn(
+                      "rounded-full border px-2.5 py-1 text-xs font-medium transition-colors",
+                      statusFilter === status
+                        ? "border-primary bg-primary text-primary-foreground"
+                        : "border-border bg-background text-muted-foreground hover:bg-muted",
+                    )}
+                  >
+                    {STATUS_LABEL[status]}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative w-full sm:w-64">
+                <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+                <Input
+                  value={orderQuery}
+                  onChange={(e) => setOrderQuery(e.target.value)}
+                  placeholder="Search order, customer or item…"
+                  className="pl-8"
+                />
+              </div>
             </div>
 
-            <div className="relative w-full sm:w-64">
-              <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-              <Input
-                value={orderQuery}
-                onChange={(e) => setOrderQuery(e.target.value)}
-                placeholder="Search customer or item…"
-                className="pl-8"
-              />
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 text-xs text-muted-foreground">Order Source:</span>
+              {(
+                [
+                  { id: "all", label: "All Sources" },
+                  { id: "website", label: "Website" },
+                  { id: "whatsapp_api", label: "WhatsApp API" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setSourceFilter(opt.id)}
+                  className={cn(
+                    "rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors",
+                    sourceFilter === opt.id
+                      ? "border-foreground bg-foreground text-background"
+                      : "border-border bg-background text-muted-foreground hover:bg-muted",
+                  )}
+                >
+                  {opt.label}
+                </button>
+              ))}
             </div>
           </div>
 
@@ -391,21 +455,51 @@ export default function OrdersPage() {
               {filteredOrders.map((order) => {
                 const contactLabel =
                   order.contact?.name ||
+                  order.customer_name ||
                   order.contact?.phone ||
+                  order.customer_phone ||
                   (order.contact?.wa_username ? `@${order.contact.wa_username}` : "Customer");
+                const displayPhone = order.contact?.phone || order.customer_phone || "";
+                const orderSource: OrderSource =
+                  order.order_source === "website" ? "website" : "whatsapp_api";
                 return (
                   <Card key={order.id} className="space-y-3 p-4">
                     <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-semibold">
-                          {contactLabel}
-                        </p>
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="truncate text-sm font-semibold">
+                            {contactLabel}
+                          </p>
+                          <Badge
+                            variant="outline"
+                            className={cn(
+                              "text-[10px] font-medium",
+                              SOURCE_BADGE_CLASS[orderSource],
+                            )}
+                          >
+                            {SOURCE_LABEL[orderSource]}
+                          </Badge>
+                          {order.order_number && (
+                            <span className="font-mono text-[11px] text-muted-foreground">
+                              {order.order_number}
+                            </span>
+                          )}
+                        </div>
                         <p className="text-xs text-muted-foreground">
-                          {order.contact?.phone && order.contact?.name
-                            ? `${order.contact.phone} · `
+                          {displayPhone && displayPhone !== contactLabel
+                            ? `${displayPhone} · `
                             : ""}
                           {format(new Date(order.created_at), "dd MMM yyyy, h:mm a")}
+                          {order.payment_method
+                            ? ` · ${order.payment_method}${order.payment_status === "paid" ? " (Paid)" : " (COD)"}`
+                            : ""}
                         </p>
+                        {order.delivery_address && (
+                          <p className="truncate text-xs text-muted-foreground">
+                            {order.delivery_address}
+                            {order.delivery_slot ? ` · ${order.delivery_slot}` : ""}
+                          </p>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-2">
@@ -456,8 +550,19 @@ export default function OrdersPage() {
                       }}
                     />
 
-                    {order.conversation_id && (
-                      <div className="flex justify-end pt-1">
+                    <div className="flex items-center justify-between gap-2 pt-1 text-[11px] text-muted-foreground">
+                      <span>
+                        Order Source:{" "}
+                        <span className="font-medium text-foreground">
+                          {SOURCE_LABEL[orderSource]}
+                        </span>
+                        {order.website_synced_at
+                          ? " · Synced with Website"
+                          : order.website_sync_error
+                            ? " · Website sync failed"
+                            : ""}
+                      </span>
+                      {order.conversation_id && (
                         <Link
                           href={`/inbox?c=${encodeURIComponent(order.conversation_id)}`}
                           className="inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:underline"
@@ -465,8 +570,8 @@ export default function OrdersPage() {
                           <MessageSquare className="h-3.5 w-3.5" />
                           Open chat
                         </Link>
-                      </div>
-                    )}
+                      )}
+                    </div>
                   </Card>
                 );
               })}
