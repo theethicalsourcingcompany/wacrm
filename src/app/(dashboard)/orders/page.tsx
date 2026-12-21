@@ -120,6 +120,7 @@ export default function OrdersPage() {
   const [products, setProducts] = useState<CatalogProductRow[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  const [syncingOrders, setSyncingOrders] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
   const [productQuery, setProductQuery] = useState("");
 
@@ -221,6 +222,30 @@ export default function OrdersPage() {
     [canWrite],
   );
 
+  const handleSyncOrders = useCallback(async () => {
+    setSyncingOrders(true);
+    try {
+      const res = await fetch("/api/orders/sync", { method: "POST" });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(json?.error || `Order sync failed (${res.status})`);
+      }
+      const pushed = Number(json.pushedToWebsite) || 0;
+      const pulled = Number(json.pulledFromWebsite) || 0;
+      const errCount = Array.isArray(json.errors) ? json.errors.length : 0;
+      const msg =
+        pushed === 0 && pulled === 0 && errCount === 0
+          ? "All orders are already in sync with Website"
+          : `Synced ${pushed} to Website · ${pulled} from Website${errCount ? ` (${errCount} warning${errCount === 1 ? "" : "s"})` : ""}`;
+      toast.success(msg);
+      await fetchOrders();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Order sync failed");
+    } finally {
+      setSyncingOrders(false);
+    }
+  }, [fetchOrders]);
+
   const handleSyncCatalog = useCallback(async () => {
     setSyncing(true);
     try {
@@ -309,18 +334,33 @@ export default function OrdersPage() {
 
         <div className="flex flex-wrap items-center gap-2">
           {canWrite && (
-            <Button
-              onClick={() => void handleSyncCatalog()}
-              disabled={syncing}
-              size="sm"
-            >
-              {syncing ? (
-                <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
-              ) : (
-                <RefreshCw className="mr-1.5 h-4 w-4" />
-              )}
-              {syncing ? "Syncing…" : "Sync products"}
-            </Button>
+            <>
+              <Button
+                onClick={() => void handleSyncOrders()}
+                disabled={syncingOrders}
+                variant="outline"
+                size="sm"
+              >
+                {syncingOrders ? (
+                  <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                ) : (
+                  <RefreshCw className="mr-1.5 h-4 w-4" />
+                )}
+                {syncingOrders ? "Syncing…" : "Sync orders"}
+              </Button>
+              <Button
+                onClick={() => void handleSyncCatalog()}
+                disabled={syncing}
+                size="sm"
+              >
+                {syncing ? (
+                  <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                ) : (
+                  <RefreshCw className="mr-1.5 h-4 w-4" />
+                )}
+                {syncing ? "Syncing…" : "Sync products"}
+              </Button>
+            </>
           )}
           <Button
             variant="outline"
