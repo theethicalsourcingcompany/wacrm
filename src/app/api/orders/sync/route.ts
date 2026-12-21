@@ -117,7 +117,31 @@ export async function POST() {
           .eq('external_order_id', webOrder.id)
           .maybeSingle();
 
-        if (byExt) continue;
+        if (byExt) {
+          // Backfill full detail parity fields onto previously-synced Website orders
+          await db
+            .from('orders')
+            .update({
+              delivery_address: webOrder.deliveryAddress || null,
+              delivery_landmark: webOrder.deliveryLandmark || null,
+              delivery_lat: webOrder.deliveryLat,
+              delivery_lng: webOrder.deliveryLng,
+              delivery_slot: webOrder.deliverySlot || null,
+              subtotal_amount: webOrder.subtotalInr,
+              delivery_fee: webOrder.deliveryFeeInr,
+              distance_km: webOrder.distanceKm,
+              eta_minutes: webOrder.etaMinutes,
+              driver_name: webOrder.driverName || null,
+              driver_phone: webOrder.driverPhone || null,
+              payment_method: webOrder.paymentMethod || null,
+              payment_status: webOrder.paymentStatus || null,
+              payment_ref: webOrder.paymentRef || null,
+              website_synced_at: new Date().toISOString(),
+            })
+            .eq('account_id', accountId)
+            .eq('id', byExt.id);
+          continue;
+        }
 
         if (
           webOrder.wacrmOrderId &&
@@ -177,9 +201,19 @@ export async function POST() {
             customer_phone: webOrder.customerPhone || null,
             customer_note: webOrder.customerNote,
             delivery_address: webOrder.deliveryAddress || null,
+            delivery_landmark: webOrder.deliveryLandmark || null,
+            delivery_lat: webOrder.deliveryLat,
+            delivery_lng: webOrder.deliveryLng,
             delivery_slot: webOrder.deliverySlot || null,
+            subtotal_amount: webOrder.subtotalInr,
+            delivery_fee: webOrder.deliveryFeeInr,
+            distance_km: webOrder.distanceKm,
+            eta_minutes: webOrder.etaMinutes,
+            driver_name: webOrder.driverName || null,
+            driver_phone: webOrder.driverPhone || null,
             payment_method: webOrder.paymentMethod || null,
             payment_status: webOrder.paymentStatus || null,
+            payment_ref: webOrder.paymentRef || null,
             currency: 'INR',
             total_amount: webOrder.totalInr,
             items,

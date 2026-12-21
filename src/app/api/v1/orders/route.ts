@@ -136,9 +136,45 @@ export async function POST(request: Request) {
       typeof body.deliveryAddress === 'string'
         ? body.deliveryAddress.trim().slice(0, 300)
         : null;
+    const deliveryLandmark =
+      typeof body.deliveryLandmark === 'string'
+        ? body.deliveryLandmark.trim().slice(0, 150)
+        : null;
+    const deliveryLat =
+      typeof body.deliveryLat === 'number' && Number.isFinite(body.deliveryLat)
+        ? body.deliveryLat
+        : null;
+    const deliveryLng =
+      typeof body.deliveryLng === 'number' && Number.isFinite(body.deliveryLng)
+        ? body.deliveryLng
+        : null;
     const deliverySlot =
       typeof body.deliverySlot === 'string'
         ? body.deliverySlot.trim().slice(0, 60)
+        : null;
+    const subtotalInr =
+      typeof body.subtotalInr === 'number' && Number.isFinite(body.subtotalInr)
+        ? body.subtotalInr
+        : null;
+    const deliveryFeeInr =
+      typeof body.deliveryFeeInr === 'number' && Number.isFinite(body.deliveryFeeInr)
+        ? body.deliveryFeeInr
+        : null;
+    const distanceKm =
+      typeof body.distanceKm === 'number' && Number.isFinite(body.distanceKm)
+        ? body.distanceKm
+        : null;
+    const etaMinutes =
+      typeof body.etaMinutes === 'number' && Number.isFinite(body.etaMinutes)
+        ? Math.round(body.etaMinutes)
+        : null;
+    const driverName =
+      typeof body.driverName === 'string'
+        ? body.driverName.trim().slice(0, 100)
+        : null;
+    const driverPhone =
+      typeof body.driverPhone === 'string'
+        ? body.driverPhone.trim().slice(0, 24)
         : null;
     const paymentMethod =
       typeof body.paymentMethod === 'string'
@@ -147,6 +183,10 @@ export async function POST(request: Request) {
     const paymentStatus =
       typeof body.paymentStatus === 'string'
         ? body.paymentStatus.trim().slice(0, 24)
+        : null;
+    const paymentRef =
+      typeof body.paymentRef === 'string'
+        ? body.paymentRef.trim().slice(0, 80)
         : null;
 
     // Check if an order with this external_order_id already exists (e.g. a
@@ -201,9 +241,19 @@ export async function POST(request: Request) {
           customer_name: customerName,
           customer_phone: customerPhone || null,
           delivery_address: deliveryAddress,
+          delivery_landmark: deliveryLandmark,
+          delivery_lat: deliveryLat,
+          delivery_lng: deliveryLng,
           delivery_slot: deliverySlot,
+          subtotal_amount: subtotalInr,
+          delivery_fee: deliveryFeeInr,
+          distance_km: distanceKm,
+          eta_minutes: etaMinutes,
+          driver_name: driverName,
+          driver_phone: driverPhone,
           payment_method: paymentMethod,
           payment_status: paymentStatus,
+          payment_ref: paymentRef,
           currency: 'INR',
           total_amount: totalAmount,
           items,

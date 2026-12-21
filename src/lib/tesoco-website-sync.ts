@@ -117,6 +117,18 @@ export interface BuildWebsiteOrderInput {
   customerName?: string | null;
   customerPhone?: string | null;
   customerNote?: string | null;
+  deliveryAddress?: string | null;
+  deliveryLandmark?: string | null;
+  deliveryLat?: number | null;
+  deliveryLng?: number | null;
+  deliverySlot?: string | null;
+  subtotalInr?: number | null;
+  deliveryFeeInr?: number | null;
+  distanceKm?: number | null;
+  etaMinutes?: number | null;
+  paymentMethod?: string | null;
+  paymentStatus?: string | null;
+  paymentRef?: string | null;
   totalAmount: number;
   status: OrderStatus;
   items: OrderItemSnapshot[];
@@ -144,9 +156,53 @@ export function buildWebsiteOrderDocument(input: BuildWebsiteOrderInput) {
   );
 
   const note = (input.customerNote || '').trim().slice(0, 500);
+  const rawAddress = (input.deliveryAddress || '').trim();
   const deliveryAddress = (
-    note && note.length >= 5 ? note : 'Pending confirmation via WhatsApp'
+    rawAddress.length >= 5
+      ? rawAddress
+      : note && note.length >= 5
+        ? note
+        : 'Pending confirmation via WhatsApp'
   ).slice(0, 300);
+  const deliveryLandmark = (input.deliveryLandmark || '').trim().slice(0, 150);
+  const deliverySlot = ((input.deliverySlot || '').trim() || 'WhatsApp Order').slice(
+    0,
+    40
+  );
+  const deliveryLat =
+    typeof input.deliveryLat === 'number' &&
+    Number.isFinite(input.deliveryLat) &&
+    input.deliveryLat >= -90 &&
+    input.deliveryLat <= 90
+      ? Number(input.deliveryLat.toFixed(6))
+      : KOYAMBEDU_LAT;
+  const deliveryLng =
+    typeof input.deliveryLng === 'number' &&
+    Number.isFinite(input.deliveryLng) &&
+    input.deliveryLng >= -180 &&
+    input.deliveryLng <= 180
+      ? Number(input.deliveryLng.toFixed(6))
+      : KOYAMBEDU_LNG;
+  const distanceKm =
+    typeof input.distanceKm === 'number' &&
+    Number.isFinite(input.distanceKm) &&
+    input.distanceKm >= 0
+      ? Math.min(500, Math.round(input.distanceKm * 10) / 10)
+      : 0;
+  const etaMinutes =
+    typeof input.etaMinutes === 'number' && Number.isFinite(input.etaMinutes)
+      ? Math.max(0, Math.min(1440, Math.round(input.etaMinutes)))
+      : 0;
+  const validPaymentMethods = new Set(['RAZORPAY', 'UPI', 'CARD', 'COD']);
+  const paymentMethod = (
+    input.paymentMethod && validPaymentMethods.has(input.paymentMethod)
+      ? input.paymentMethod
+      : 'COD'
+  ) as 'RAZORPAY' | 'UPI' | 'CARD' | 'COD';
+  const paymentStatus = (
+    input.paymentStatus === 'paid' ? 'paid' : 'pending_cod'
+  ) as 'paid' | 'pending_cod';
+  const paymentRef = (input.paymentRef || '').trim().slice(0, 80);
 
   const items: Array<{
     productId: string;
@@ -185,6 +241,18 @@ export function buildWebsiteOrderDocument(input: BuildWebsiteOrderInput) {
         1,
         items.reduce((sum, i) => sum + i.priceInr * i.qty, 0)
       );
+  const computedFee =
+    typeof input.deliveryFeeInr === 'number' &&
+    Number.isFinite(input.deliveryFeeInr) &&
+    input.deliveryFeeInr >= 0
+      ? Math.min(5000, Number(input.deliveryFeeInr))
+      : 0;
+  const computedSubtotal =
+    typeof input.subtotalInr === 'number' &&
+    Number.isFinite(input.subtotalInr) &&
+    input.subtotalInr >= 0
+      ? Math.min(500000, Number(input.subtotalInr))
+      : Math.max(0, computedTotal - computedFee);
 
   return {
     orderNumber,
@@ -195,25 +263,25 @@ export function buildWebsiteOrderDocument(input: BuildWebsiteOrderInput) {
     customerName: safeName,
     customerPhone: safePhone,
     deliveryAddress,
-    deliveryLandmark: '',
-    deliveryLat: KOYAMBEDU_LAT,
-    deliveryLng: KOYAMBEDU_LNG,
-    deliverySlot: 'WhatsApp Order',
+    deliveryLandmark,
+    deliveryLat,
+    deliveryLng,
+    deliverySlot,
     items,
-    subtotalInr: Math.min(500000, computedTotal),
-    deliveryFeeInr: 0,
+    subtotalInr: computedSubtotal,
+    deliveryFeeInr: computedFee,
     totalInr: computedTotal,
-    paymentMethod: 'COD' as const,
-    paymentStatus: 'pending_cod' as const,
-    paymentRef: '',
+    paymentMethod,
+    paymentStatus,
+    paymentRef,
     status: mapWacrmStatusToWebsite(input.status),
     driverId: '',
     driverName: 'Assigning Koyambedu Rider',
     driverPhone: '',
     driverLat: KOYAMBEDU_LAT,
     driverLng: KOYAMBEDU_LNG,
-    etaMinutes: 0,
-    distanceKm: 0,
+    etaMinutes,
+    distanceKm,
   };
 }
 
@@ -315,6 +383,99 @@ export async function syncOrderStatusToWebsite(params: {
   }
 }
 
+export async function syncOrderDetailsToWebsite(params: {
+  externalOrderId?: string | null;
+  wacrmOrderId: string;
+  orderSource?: OrderSource | null;
+  patch: {
+    customerName?: string;
+    customerPhone?: string;
+    deliveryAddress?: string;
+    deliveryLandmark?: string;
+    deliveryLat?: number;
+    deliveryLng?: number;
+    deliverySlot?: string;
+    subtotalInr?: number;
+    deliveryFeeInr?: number;
+    totalInr?: number;
+    distanceKm?: number;
+    paymentMethod?: 'RAZORPAY' | 'UPI' | 'CARD' | 'COD';
+    paymentStatus?: 'paid' | 'pending_cod';
+    paymentRef?: string;
+    status?: OrderStatus;
+  };
+}): Promise<WebsiteSyncResult> {
+  try {
+    const db = getWebsiteFirestore();
+    if (!db) {
+      return { synced: false, skipped: true };
+    }
+
+    const docId =
+      params.externalOrderId && /^[a-zA-Z0-9_-]{1,128}$/.test(params.externalOrderId)
+        ? params.externalOrderId
+        : params.orderSource === 'whatsapp_api'
+          ? sanitizeWebsiteOrderDocId(params.wacrmOrderId)
+          : null;
+
+    if (!docId) {
+      return { synced: false, skipped: true };
+    }
+
+    const ref = db.collection('orders').doc(docId);
+    const snap = await ref.get();
+    if (!snap.exists) {
+      return { synced: false, skipped: true };
+    }
+
+    const updateData: Record<string, unknown> = {
+      updatedAt: FieldValue.serverTimestamp(),
+    };
+    const p = params.patch;
+    if (p.customerName) updateData.customerName = p.customerName.slice(0, 100);
+    if (p.customerPhone && p.customerPhone.length >= 7) {
+      updateData.customerPhone = p.customerPhone.slice(0, 24);
+    }
+    if (p.deliveryAddress && p.deliveryAddress.length >= 5) {
+      updateData.deliveryAddress = p.deliveryAddress.slice(0, 300);
+    }
+    if (p.deliveryLandmark !== undefined) {
+      updateData.deliveryLandmark = p.deliveryLandmark.slice(0, 150);
+    }
+    if (typeof p.deliveryLat === 'number' && Number.isFinite(p.deliveryLat)) {
+      updateData.deliveryLat = Number(p.deliveryLat.toFixed(6));
+    }
+    if (typeof p.deliveryLng === 'number' && Number.isFinite(p.deliveryLng)) {
+      updateData.deliveryLng = Number(p.deliveryLng.toFixed(6));
+    }
+    if (p.deliverySlot) updateData.deliverySlot = p.deliverySlot.slice(0, 40);
+    if (typeof p.subtotalInr === 'number' && Number.isFinite(p.subtotalInr)) {
+      updateData.subtotalInr = Math.max(0, Math.min(500000, p.subtotalInr));
+    }
+    if (typeof p.deliveryFeeInr === 'number' && Number.isFinite(p.deliveryFeeInr)) {
+      updateData.deliveryFeeInr = Math.max(0, Math.min(5000, p.deliveryFeeInr));
+    }
+    if (typeof p.totalInr === 'number' && Number.isFinite(p.totalInr)) {
+      updateData.totalInr = Math.max(1, Math.min(505000, p.totalInr));
+    }
+    if (typeof p.distanceKm === 'number' && Number.isFinite(p.distanceKm)) {
+      updateData.distanceKm = Math.max(0, Math.min(500, Math.round(p.distanceKm * 10) / 10));
+    }
+    if (p.paymentMethod) updateData.paymentMethod = p.paymentMethod;
+    if (p.paymentStatus) updateData.paymentStatus = p.paymentStatus;
+    if (p.paymentRef) updateData.paymentRef = p.paymentRef.slice(0, 80);
+    if (p.status) updateData.status = mapWacrmStatusToWebsite(p.status);
+
+    await ref.update(updateData);
+    return { synced: true, firestoreDocId: docId };
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : 'Firestore details sync failed';
+    console.error('[tesoco-website-sync] details sync failed:', message);
+    return { synced: false, error: message.slice(0, 300) };
+  }
+}
+
 export interface WebsiteOrderRecord {
   id: string;
   orderNumber: string;
@@ -324,9 +485,19 @@ export interface WebsiteOrderRecord {
   customerName: string;
   customerPhone: string;
   deliveryAddress: string;
+  deliveryLandmark: string;
+  deliveryLat: number | null;
+  deliveryLng: number | null;
   deliverySlot: string;
+  subtotalInr: number | null;
+  deliveryFeeInr: number | null;
+  distanceKm: number | null;
+  etaMinutes: number | null;
+  driverName: string;
+  driverPhone: string;
   paymentMethod: string;
   paymentStatus: string;
+  paymentRef: string;
   status: string;
   totalInr: number;
   createdAtIso: string;
@@ -398,9 +569,37 @@ export async function fetchWebsiteOrdersFromFirestore(maxLimit = 200): Promise<{
         customerName: String(data.customerName || 'Customer').slice(0, 100),
         customerPhone: String(data.customerPhone || '').slice(0, 32),
         deliveryAddress: String(data.deliveryAddress || '').slice(0, 300),
+        deliveryLandmark: String(data.deliveryLandmark || '').slice(0, 150),
+        deliveryLat:
+          typeof data.deliveryLat === 'number' && Number.isFinite(data.deliveryLat)
+            ? data.deliveryLat
+            : null,
+        deliveryLng:
+          typeof data.deliveryLng === 'number' && Number.isFinite(data.deliveryLng)
+            ? data.deliveryLng
+            : null,
         deliverySlot: String(data.deliverySlot || '').slice(0, 60),
+        subtotalInr:
+          typeof data.subtotalInr === 'number' && Number.isFinite(data.subtotalInr)
+            ? data.subtotalInr
+            : null,
+        deliveryFeeInr:
+          typeof data.deliveryFeeInr === 'number' && Number.isFinite(data.deliveryFeeInr)
+            ? data.deliveryFeeInr
+            : null,
+        distanceKm:
+          typeof data.distanceKm === 'number' && Number.isFinite(data.distanceKm)
+            ? data.distanceKm
+            : null,
+        etaMinutes:
+          typeof data.etaMinutes === 'number' && Number.isFinite(data.etaMinutes)
+            ? data.etaMinutes
+            : null,
+        driverName: String(data.driverName || '').slice(0, 100),
+        driverPhone: String(data.driverPhone || '').slice(0, 24),
         paymentMethod: String(data.paymentMethod || '').slice(0, 24),
         paymentStatus: String(data.paymentStatus || '').slice(0, 24),
+        paymentRef: String(data.paymentRef || '').slice(0, 80),
         status: String(data.status || 'confirmed'),
         totalInr: Number.isFinite(Number(data.totalInr)) ? Number(data.totalInr) : 0,
         createdAtIso: toIsoString(data.createdAt),

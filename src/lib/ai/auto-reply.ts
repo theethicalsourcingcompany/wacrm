@@ -12,6 +12,7 @@ import {
   loadAccountMetaCredentials,
 } from '@/lib/flows/meta-send'
 import { sendTypingIndicator } from '@/lib/whatsapp/meta-api'
+import { applyOrderDetailsSummaryToOpenOrder } from '@/lib/whatsapp/order-automation'
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit'
 
 interface DispatchArgs {
@@ -220,6 +221,16 @@ export async function dispatchInboundToAiReply(
       contactId,
       text,
       aiGenerated: true,
+    })
+
+    // Option B: parse AI Agent's `Order Details Received:` summary block,
+    // update Supabase + Website Firestore, and send Razorpay link + QR
+    // if Location Pin + Online payment are now both present.
+    await applyOrderDetailsSummaryToOpenOrder({
+      db,
+      accountId,
+      conversationId,
+      text,
     })
   } catch (err) {
     console.error('[ai auto-reply] dispatch failed:', err)

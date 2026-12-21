@@ -1385,6 +1385,115 @@ export interface DownloadMediaArgs {
 }
 
 /**
+ * Send a native WhatsApp `location_request_message` with a tappable
+ * "Send Location" button that opens the customer's GPS map picker.
+ */
+export async function sendLocationRequestMessage(args: {
+  phoneNumberId: string
+  accessToken: string
+  to: string
+  bodyText: string
+  contextMessageId?: string
+}): Promise<MetaSendResult> {
+  const { phoneNumberId, accessToken, to, bodyText, contextMessageId } = args
+  const body: Record<string, unknown> = {
+    messaging_product: 'whatsapp',
+    ...recipientFields(to),
+    type: 'interactive',
+    interactive: {
+      type: 'location_request_message',
+      body: { text: bodyText.slice(0, 1024) },
+      action: { name: 'send_location' },
+    },
+  }
+  if (contextMessageId) body.context = { message_id: contextMessageId }
+
+  const url = `${META_API_BASE}/${phoneNumberId}/messages`
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify(body),
+  })
+  if (!response.ok) {
+    await throwMetaError(response, `Meta API error: ${response.status}`)
+  }
+  const data = await response.json()
+  return { messageId: data.messages[0].id }
+}
+
+/**
+ * Send a WhatsApp interactive Call-to-Action URL button (`cta_url`),
+ * used for tappable "Pay Now" Razorpay checkout links.
+ */
+export async function sendInteractiveCtaUrl(args: {
+  phoneNumberId: string
+  accessToken: string
+  to: string
+  headerText?: string
+  bodyText: string
+  footerText?: string
+  buttonText: string
+  url: string
+  contextMessageId?: string
+}): Promise<MetaSendResult> {
+  const {
+    phoneNumberId,
+    accessToken,
+    to,
+    headerText,
+    bodyText,
+    footerText,
+    buttonText,
+    url: targetUrl,
+    contextMessageId,
+  } = args
+
+  const interactive: Record<string, unknown> = {
+    type: 'cta_url',
+    body: { text: bodyText.slice(0, 1024) },
+    action: {
+      name: 'cta_url',
+      parameters: {
+        display_text: buttonText.slice(0, 20),
+        url: targetUrl,
+      },
+    },
+  }
+  if (headerText) {
+    interactive.header = { type: 'text', text: headerText.slice(0, 60) }
+  }
+  if (footerText) {
+    interactive.footer = { text: footerText.slice(0, 60) }
+  }
+
+  const body: Record<string, unknown> = {
+    messaging_product: 'whatsapp',
+    ...recipientFields(to),
+    type: 'interactive',
+    interactive,
+  }
+  if (contextMessageId) body.context = { message_id: contextMessageId }
+
+  const endpoint = `${META_API_BASE}/${phoneNumberId}/messages`
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify(body),
+  })
+  if (!response.ok) {
+    await throwMetaError(response, `Meta API error: ${response.status}`)
+  }
+  const data = await response.json()
+  return { messageId: data.messages[0].id }
+}
+
+/**
  * Fetch the binary bytes for a media URL obtained from getMediaUrl.
  * Step two of the media-proxy flow.
  */

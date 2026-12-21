@@ -4,8 +4,12 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { format } from "date-fns";
 import {
+  ChevronDown,
+  ChevronUp,
+  CreditCard,
   ExternalLink,
   Loader2,
+  MapPin,
   MessageSquare,
   Package,
   RefreshCw,
@@ -115,6 +119,12 @@ export default function OrdersPage() {
   const [sourceFilter, setSourceFilter] = useState<OrderSource | "all">("all");
   const [orderQuery, setOrderQuery] = useState("");
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
+  const [expandedOrderIds, setExpandedOrderIds] = useState<Record<string, boolean>>({});
+  const [sendingPayLinkId, setSendingPayLinkId] = useState<string | null>(null);
+
+  const toggleOrderExpanded = useCallback((orderId: string) => {
+    setExpandedOrderIds((prev) => ({ ...prev, [orderId]: !prev[orderId] }));
+  }, []);
 
   // Catalog state (read-only)
   const [products, setProducts] = useState<CatalogProductRow[]>([]);
@@ -132,7 +142,7 @@ export default function OrdersPage() {
       const { data, error } = await supabase
         .from("orders")
         .select(
-          "id, account_id, conversation_id, contact_id, message_row_id, whatsapp_message_id, order_source, order_number, external_order_id, customer_name, customer_phone, delivery_address, delivery_slot, payment_method, payment_status, website_synced_at, website_sync_error, catalog_id, customer_note, currency, total_amount, items, status, created_at, updated_at, contact:contacts(id, name, phone, wa_username)",
+          "id, account_id, conversation_id, contact_id, message_row_id, whatsapp_message_id, order_source, order_number, external_order_id, customer_name, customer_phone, delivery_address, delivery_landmark, delivery_lat, delivery_lng, delivery_slot, subtotal_amount, delivery_fee, distance_km, eta_minutes, driver_name, driver_phone, payment_method, payment_status, payment_ref, payment_link_id, payment_link_url, qr_code_id, qr_image_url, payment_link_sent_at, website_synced_at, website_sync_error, catalog_id, customer_note, currency, total_amount, items, status, created_at, updated_at, contact:contacts(id, name, phone, wa_username)",
         )
         .eq("account_id", accountId)
         .order("created_at", { ascending: false })
@@ -217,6 +227,41 @@ export default function OrdersPage() {
         toast.error(err instanceof Error ? err.message : "Could not update status");
       } finally {
         setUpdatingOrderId(null);
+      }
+    },
+    [canWrite],
+  );
+
+  const handleSendPaymentLink = useCallback(
+    async (orderId: string) => {
+      if (!canWrite) return;
+      setSendingPayLinkId(orderId);
+      try {
+        const res = await fetch(
+          `/api/orders/${encodeURIComponent(orderId)}/payment-link`,
+          { method: "POST" },
+        );
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(json?.error || `Could not send payment link (${res.status})`);
+        }
+        setOrders((prev) =>
+          prev.map((o) =>
+            o.id === orderId
+              ? {
+                  ...o,
+                  payment_link_url: json.paymentLinkUrl ?? o.payment_link_url,
+                  qr_image_url: json.qrImageUrl ?? o.qr_image_url,
+                  payment_link_sent_at: new Date().toISOString(),
+                }
+              : o,
+          ),
+        );
+        toast.success("Razorpay payment button sent on WhatsApp");
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Could not send payment link");
+      } finally {
+        setSendingPayLinkId(null);
       }
     },
     [canWrite],
@@ -491,7 +536,7 @@ export default function OrdersPage() {
               </p>
             </Card>
           ) : (
-            <div className="grid gap-4 md:grid-cols-2">
+            <div className="space-y-2.5">
               {filteredOrders.map((order) => {
                 const contactLabel =
                   order.contact?.name ||
@@ -502,47 +547,86 @@ export default function OrdersPage() {
                 const displayPhone = order.contact?.phone || order.customer_phone || "";
                 const orderSource: OrderSource =
                   order.order_source === "website" ? "website" : "whatsapp_api";
-                return (
-                  <Card key={order.id} className="space-y-3 p-4">
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <p className="truncate text-sm font-semibold">
-                            {contactLabel}
-                          </p>
-                          <Badge
-                            variant="outline"
-                            className={cn(
-                              "text-[10px] font-medium",
-                              SOURCE_BADGE_CLASS[orderSource],
-                            )}
-                          >
-                            {SOURCE_LABEL[orderSource]}
-                          </Badge>
-                          {order.order_number && (
-                            <span className="font-mono text-[11px] text-muted-foreground">
-                              {order.order_number}
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-xs text-muted-foreground">
-                          {displayPhone && displayPhone !== contactLabel
-                            ? `${displayPhone} · `
-                            : ""}
-                          {format(new Date(order.created_at), "dd MMM yyyy, h:mm a")}
-                          {order.payment_method
-                            ? ` · ${order.payment_method}${order.payment_status === "paid" ? " (Paid)" : " (COD)"}`
-                            : ""}
-                        </p>
-                        {order.delivery_address && (
-                          <p className="truncate text-xs text-muted-foreground">
-                            {order.delivery_address}
-                            {order.delivery_slot ? ` · ${order.delivery_slot}` : ""}
-                          </p>
-                        )}
-                      </div>
+                const isExpanded = Boolean(expandedOrderIds[order.id]);
+                const itemCount = (order.items ?? []).reduce(
+                  (sum, i) => sum + (Number(i.quantity) || 1),
+                  0,
+                );
+                const hasCoords =
+                  typeof order.delivery_lat === "number" &&
+                  typeof order.delivery_lng === "number";
+                const mapsUrl = hasCoords
+                  ? `https://www.google.com/maps?q=${order.delivery_lat},${order.delivery_lng}`
+                  : null;
+                const isPaid = order.payment_status === "paid";
+                const isCod = order.payment_method === "COD";
 
-                      <div className="flex items-center gap-2">
+                return (
+                  <Card key={order.id} className="overflow-hidden p-0">
+                    {/* Compact collapsed summary row */}
+                    <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                      <button
+                        type="button"
+                        onClick={() => toggleOrderExpanded(order.id)}
+                        className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                        aria-expanded={isExpanded}
+                      >
+                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border bg-muted/50 text-muted-foreground">
+                          {isExpanded ? (
+                            <ChevronUp className="h-4 w-4" />
+                          ) : (
+                            <ChevronDown className="h-4 w-4" />
+                          )}
+                        </span>
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {order.order_number && (
+                              <span className="font-mono text-xs font-semibold text-foreground">
+                                {order.order_number}
+                              </span>
+                            )}
+                            <span className="truncate text-sm font-medium">
+                              {contactLabel}
+                            </span>
+                            <Badge
+                              variant="outline"
+                              className={cn(
+                                "text-[10px] font-medium",
+                                SOURCE_BADGE_CLASS[orderSource],
+                              )}
+                            >
+                              {SOURCE_LABEL[orderSource]}
+                            </Badge>
+                            {order.payment_method && (
+                              <Badge
+                                variant="outline"
+                                className={cn(
+                                  "text-[10px]",
+                                  isPaid
+                                    ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                                    : isCod
+                                      ? "border-border text-muted-foreground"
+                                      : "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300",
+                                )}
+                              >
+                                {order.payment_method} · {isPaid ? "Paid" : isCod ? "COD" : "Pending"}
+                              </Badge>
+                            )}
+                          </div>
+                          <p className="truncate text-xs text-muted-foreground">
+                            {displayPhone && displayPhone !== contactLabel
+                              ? `${displayPhone} · `
+                              : ""}
+                            {itemCount} item{itemCount === 1 ? "" : "s"} ·{" "}
+                            {format(new Date(order.created_at), "dd MMM yyyy, h:mm a")}
+                          </p>
+                        </div>
+                      </button>
+
+                      <div className="flex shrink-0 items-center gap-2.5">
+                        <span className="font-mono text-sm font-semibold tabular-nums">
+                          {formatPrice(order.total_amount, order.currency)}
+                        </span>
                         {canWrite ? (
                           <select
                             aria-label="Order status"
@@ -580,38 +664,160 @@ export default function OrdersPage() {
                       </div>
                     </div>
 
-                    <OrderCard
-                      order={{
-                        catalog_id: order.catalog_id ?? null,
-                        currency: order.currency,
-                        total_amount: order.total_amount,
-                        customer_note: order.customer_note ?? null,
-                        items: order.items ?? [],
-                      }}
-                    />
+                    {/* Expanded full details */}
+                    {isExpanded && (
+                      <div className="space-y-4 border-t border-border bg-muted/20 px-4 py-4">
+                        <div className="grid gap-3 rounded-lg border border-border bg-background p-3 text-xs sm:grid-cols-2 lg:grid-cols-3">
+                          <div>
+                            <p className="text-muted-foreground">Customer</p>
+                            <p className="font-medium">{contactLabel}</p>
+                            {displayPhone && (
+                              <p className="text-muted-foreground">{displayPhone}</p>
+                            )}
+                          </div>
+                          <div>
+                            <p className="text-muted-foreground">Delivery Address</p>
+                            <p className="font-medium">
+                              {order.delivery_address || "Not provided yet"}
+                            </p>
+                            {order.delivery_landmark && (
+                              <p className="text-muted-foreground">
+                                Landmark: {order.delivery_landmark}
+                              </p>
+                            )}
+                            {mapsUrl && (
+                              <a
+                                href={mapsUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="mt-0.5 inline-flex items-center gap-1 text-primary hover:underline"
+                              >
+                                <MapPin className="h-3 w-3" />
+                                Open pin ({order.delivery_lat?.toFixed(4)},{" "}
+                                {order.delivery_lng?.toFixed(4)})
+                              </a>
+                            )}
+                          </div>
+                          <div>
+                            <p className="text-muted-foreground">Slot &amp; Distance</p>
+                            <p className="font-medium">
+                              {order.delivery_slot || "Not selected"}
+                            </p>
+                            {order.distance_km !== null && order.distance_km !== undefined && (
+                              <p className="text-muted-foreground">
+                                {order.distance_km} km
+                                {order.eta_minutes ? ` · ETA ${order.eta_minutes} min` : ""}
+                              </p>
+                            )}
+                          </div>
+                          <div>
+                            <p className="text-muted-foreground">Amount Breakdown</p>
+                            <p className="font-medium">
+                              Subtotal:{" "}
+                              {formatPrice(
+                                order.subtotal_amount ?? order.total_amount,
+                                order.currency,
+                              )}
+                            </p>
+                            <p className="text-muted-foreground">
+                              Delivery Fee:{" "}
+                              {order.delivery_fee !== null && order.delivery_fee !== undefined
+                                ? formatPrice(order.delivery_fee, order.currency)
+                                : "—"}
+                            </p>
+                            <p className="font-semibold">
+                              Total: {formatPrice(order.total_amount, order.currency)}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-muted-foreground">Payment</p>
+                            <p className="font-medium">
+                              {order.payment_method || "Pending"} ·{" "}
+                              {isPaid ? "Paid" : isCod ? "Pending COD" : "Pending"}
+                            </p>
+                            {order.payment_ref && (
+                              <p className="font-mono text-[11px] text-muted-foreground">
+                                Ref: {order.payment_ref}
+                              </p>
+                            )}
+                            {order.payment_link_url && (
+                              <a
+                                href={order.payment_link_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="mt-0.5 inline-flex items-center gap-1 text-primary hover:underline"
+                              >
+                                <CreditCard className="h-3 w-3" />
+                                Razorpay Link
+                              </a>
+                            )}
+                          </div>
+                          <div>
+                            <p className="text-muted-foreground">Dispatch Rider</p>
+                            <p className="font-medium">
+                              {order.driver_name || "Unassigned"}
+                            </p>
+                            {order.driver_phone && (
+                              <p className="text-muted-foreground">{order.driver_phone}</p>
+                            )}
+                          </div>
+                        </div>
 
-                    <div className="flex items-center justify-between gap-2 pt-1 text-[11px] text-muted-foreground">
-                      <span>
-                        Order Source:{" "}
-                        <span className="font-medium text-foreground">
-                          {SOURCE_LABEL[orderSource]}
-                        </span>
-                        {order.website_synced_at
-                          ? " · Synced with Website"
-                          : order.website_sync_error
-                            ? " · Website sync failed"
-                            : ""}
-                      </span>
-                      {order.conversation_id && (
-                        <Link
-                          href={`/inbox?c=${encodeURIComponent(order.conversation_id)}`}
-                          className="inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:underline"
-                        >
-                          <MessageSquare className="h-3.5 w-3.5" />
-                          Open chat
-                        </Link>
-                      )}
-                    </div>
+                        <OrderCard
+                          order={{
+                            catalog_id: order.catalog_id ?? null,
+                            currency: order.currency,
+                            total_amount: order.total_amount,
+                            customer_note: order.customer_note ?? null,
+                            items: order.items ?? [],
+                          }}
+                        />
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-muted-foreground">
+                          <span>
+                            Order Source:{" "}
+                            <span className="font-medium text-foreground">
+                              {SOURCE_LABEL[orderSource]}
+                            </span>
+                            {order.website_synced_at
+                              ? " · Synced with Website"
+                              : order.website_sync_error
+                                ? " · Website sync failed"
+                                : ""}
+                            {order.external_order_id ? ` · ID: ${order.external_order_id}` : ""}
+                          </span>
+                          <div className="flex items-center gap-3">
+                            {canWrite && !isPaid && order.conversation_id && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={sendingPayLinkId === order.id}
+                                onClick={() => void handleSendPaymentLink(order.id)}
+                                className="h-7 px-2.5 text-xs"
+                              >
+                                {sendingPayLinkId === order.id ? (
+                                  <Loader2 className="mr-1.5 h-3 w-3 animate-spin" />
+                                ) : (
+                                  <CreditCard className="mr-1.5 h-3 w-3" />
+                                )}
+                                {order.payment_link_url
+                                  ? "Resend Payment Link"
+                                  : "Send Payment Link"}
+                              </Button>
+                            )}
+                            {order.conversation_id && (
+                              <Link
+                                href={`/inbox?c=${encodeURIComponent(order.conversation_id)}`}
+                                className="inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:underline"
+                              >
+                                <MessageSquare className="h-3.5 w-3.5" />
+                                Open chat
+                              </Link>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </Card>
                 );
               })}
